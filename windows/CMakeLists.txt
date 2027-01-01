@@ -15,9 +15,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 FetchContent_Declare(
     ms_baseclasses
-    GIT_REPOSITORY https://github.com/microsoft/Windows-classic-samples.git
-    GIT_TAG main
-    GIT_SHALLOW TRUE
+    # Архив конкретного коммита: ветка main меняется, а git-обновление рабочей
+    # копии на CI падало с "local changes would be overwritten by merge".
+    URL https://github.com/microsoft/Windows-classic-samples/archive/434f6002bdf9cf9829406c3ff2b33387982d6168.tar.gz
     SOURCE_SUBDIR Samples/Win7Samples/multimedia/directshow/baseclasses
 )
 FetchContent_GetProperties(ms_baseclasses)
@@ -62,9 +62,10 @@ set_target_properties(PinkCamFilter PROPERTIES PREFIX "")
 # --- PinkCam.exe (GUI + приём + композитинг) -------------------------------
 add_executable(PinkCam WIN32
     gui/App.cpp
+    gui/LocalAddress.cpp
     gui/app.manifest
 )
-target_link_libraries(PinkCam PRIVATE pinkcam_core comctl32)
+target_link_libraries(PinkCam PRIVATE pinkcam_core comctl32 iphlpapi)
 target_compile_options(PinkCam PRIVATE /utf-8)
 target_compile_definitions(PinkCam PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 # Уровень прав задаёт gui/app.manifest, поэтому стандартный UAC-блок линкера отключён.

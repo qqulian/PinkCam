@@ -13,6 +13,7 @@
 #include "../core/NetworkReceiver.h"
 #include "../core/Decoder.h"
 #include "../core/Compositor.h"
+#include "LocalAddress.h"
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -26,7 +27,7 @@ constexpr COLORREF kPinkPrimaryDark = RGB(0xD4, 0x7A, 0xAE);
 constexpr COLORREF kPinkText = RGB(0x4A, 0x2E, 0x3D);
 
 HWND g_hwnd;
-HWND g_btnRegister, g_btnUnregister, g_statusLabel;
+HWND g_btnRegister, g_btnUnregister, g_statusLabel, g_addressLabel;
 HBRUSH g_bgBrush;
 SharedStateHandle g_sharedHandle;
 std::atomic<bool> g_filterRegistered{false};
@@ -65,6 +66,23 @@ bool CallFilterEntry(const wchar_t* exportName) {
 }
 
 void SetStatus(const wchar_t* text) { SetWindowTextW(g_statusLabel, text); }
+
+// Адрес, который надо ввести в приложении на телефоне. Обновляется по таймеру:
+// сеть могла подключиться или смениться уже после запуска.
+void UpdateAddressLabel() {
+    static std::wstring shown;
+    const auto addresses = GetLocalAddresses();
+    std::wstring text = L"Нет подключения к сети";
+    if (!addresses.empty()) {
+        text = L"IP для телефона: " + addresses[0].ip + L" (" + addresses[0].adapter + L")";
+        for (size_t i = 1; i < addresses.size() && i < 4; i++) {
+            text += (i == 1 ? L"\nДругие: " : L", ") + addresses[i].ip + L" (" + addresses[i].adapter + L")";
+        }
+    }
+    if (text == shown) return;
+    shown = text;
+    SetWindowTextW(g_addressLabel, text.c_str());
+}
 
 void StreamingThreadMain() {
     g_sharedHandle.Open(/*createIfMissing=*/true);
@@ -129,6 +147,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_TIMER:
+            UpdateAddressLabel();
+            return 0;
         case WM_DESTROY:
             g_running = false;
             PostQuitMessage(0);
@@ -164,7 +185,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_btnUnregister = CreateWindowW(L"BUTTON", L"Удалить камеру",
                                      WS_VISIBLE | WS_CHILD, 20, 64, 220, 36, g_hwnd, nullptr, hInst, nullptr);
     g_statusLabel = CreateWindowW(L"STATIC", L"Статус: ожидание подключения телефона",
-                                    WS_VISIBLE | WS_CHILD, 20, 120, 380, 40, g_hwnd, nullptr, hInst, nullptr);
+                                    WS_VISIBLE | WS_CHILD, 20, 190, 380, 40, g_hwnd, nullptr, hInst, nullptr);
+    g_addressLabel = CreateWindowW(L"STATIC", L"", WS_VISIBLE | WS_CHILD | SS_NOPREFIX,
+                                    20, 116, 380, 64, g_hwnd, nullptr, hInst, nullptr);
+    UpdateAddressLabel();
+    SetTimer(g_hwnd, 1, 3000, nullptr);
 
     ShowWindow(g_hwnd, nCmdShow);
 
