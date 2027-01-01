@@ -121,7 +121,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (reinterpret_cast<HWND>(lParam) == g_btnRegister) {
                 bool ok = CallFilterEntry(L"DllRegisterServer");
                 g_filterRegistered = ok;
-                SetStatus(ok ? L"Камера зарегистрирована" : L"Не удалось зарегистрировать (нужны права администратора)");
+                SetStatus(ok ? L"Камера зарегистрирована. Перезапустите программу, в которой хотите её выбрать" : L"Не удалось зарегистрировать (нужны права администратора)");
             } else if (reinterpret_cast<HWND>(lParam) == g_btnUnregister) {
                 bool ok = CallFilterEntry(L"DllUnregisterServer");
                 g_filterRegistered = !ok;

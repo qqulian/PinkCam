@@ -2,6 +2,10 @@
 #include <initguid.h> // до PinkCamFilter.h: здесь определяется CLSID_PinkCamFilter
 #include "PinkCamFilter.h"
 
+// PinkCam.exe всегда пишет кадры этого размера (см. StreamingThreadMain).
+static constexpr int kOutputWidth = 1280;
+static constexpr int kOutputHeight = 720;
+
 // ------------------------------------------------------------------
 // CPinkCamStream
 // ------------------------------------------------------------------
@@ -30,8 +34,7 @@ HRESULT CPinkCamStream::GetMediaType(CMediaType* pMediaType) {
     if (!vih) return E_OUTOFMEMORY;
     ZeroMemory(vih, sizeof(VIDEOINFOHEADER));
 
-    int w = 1280, h = 720;
-    if (auto* s = shared_.Get(); s && s->width && s->height) { w = s->width; h = s->height; }
+    const int w = kOutputWidth, h = kOutputHeight;
 
     vih->AvgTimePerFrame = frameLength_;
     vih->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -50,13 +53,93 @@ HRESULT CPinkCamStream::GetMediaType(CMediaType* pMediaType) {
     return S_OK;
 }
 
+// Сравниваем только то, что влияет на кадр: программы вправе поменять,
+// например, частоту кадров или не заполнить biSizeImage.
+HRESULT CPinkCamStream::CheckMediaType(const CMediaType* pMediaType) {
+    CheckPointer(pMediaType, E_POINTER);
+    if (*pMediaType->Type() != MEDIATYPE_Video || *pMediaType->Subtype() != MEDIASUBTYPE_RGB24 ||
+        *pMediaType->FormatType() != FORMAT_VideoInfo || !pMediaType->Format() ||
+        pMediaType->FormatLength() < sizeof(VIDEOINFOHEADER)) return VFW_E_TYPE_NOT_ACCEPTED;
+    const auto& bmi = reinterpret_cast<const VIDEOINFOHEADER*>(pMediaType->Format())->bmiHeader;
+    return bmi.biWidth == kOutputWidth && bmi.biHeight == kOutputHeight && bmi.biBitCount == 24
+        ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+}
+
+STDMETHODIMP CPinkCamStream::NonDelegatingQueryInterface(REFIID riid, void** ppv) {
+    CheckPointer(ppv, E_POINTER);
+    if (riid == IID_IAMStreamConfig) return GetInterface(static_cast<IAMStreamConfig*>(this), ppv);
+    if (riid == IID_IKsPropertySet) return GetInterface(static_cast<IKsPropertySet*>(this), ppv);
+    return CSourceStream::NonDelegatingQueryInterface(riid, ppv);
+}
+
+STDMETHODIMP CPinkCamStream::SetFormat(AM_MEDIA_TYPE* pmt) {
+    if (!pmt) return S_OK; // сброс к формату по умолчанию, он у нас один
+    CMediaType requested(*pmt);
+    return CheckMediaType(&requested);
+}
+
+STDMETHODIMP CPinkCamStream::GetFormat(AM_MEDIA_TYPE** ppmt) {
+    CheckPointer(ppmt, E_POINTER);
+    CMediaType type;
+    HRESULT hr = GetMediaType(&type);
+    if (FAILED(hr)) return hr;
+    *ppmt = CreateMediaType(&type);
+    return *ppmt ? S_OK : E_OUTOFMEMORY;
+}
+
+STDMETHODIMP CPinkCamStream::GetNumberOfCapabilities(int* piCount, int* piSize) {
+    CheckPointer(piCount, E_POINTER);
+    CheckPointer(piSize, E_POINTER);
+    *piCount = 1;
+    *piSize = sizeof(VIDEO_STREAM_CONFIG_CAPS);
+    return S_OK;
+}
+
+STDMETHODIMP CPinkCamStream::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** ppmt, BYTE* pSCC) {
+    CheckPointer(pSCC, E_POINTER);
+    if (iIndex < 0) return E_INVALIDARG;
+    if (iIndex > 0) return S_FALSE;
+    HRESULT hr = GetFormat(ppmt);
+    if (FAILED(hr)) return hr;
+
+    const SIZE size{kOutputWidth, kOutputHeight};
+    auto* caps = reinterpret_cast<VIDEO_STREAM_CONFIG_CAPS*>(pSCC);
+    ZeroMemory(caps, sizeof(*caps));
+    caps->guid = FORMAT_VideoInfo;
+    caps->InputSize = caps->MinCroppingSize = caps->MaxCroppingSize = size;
+    caps->MinOutputSize = caps->MaxOutputSize = size;
+    caps->CropGranularityX = caps->CropGranularityY = 1;
+    caps->MinFrameInterval = caps->MaxFrameInterval = frameLength_;
+    caps->MinBitsPerSecond = caps->MaxBitsPerSecond = kOutputWidth * kOutputHeight * 24 * 30;
+    return S_OK;
+}
+
+STDMETHODIMP CPinkCamStream::Set(REFGUID, DWORD, LPVOID, DWORD, LPVOID, DWORD) { return E_NOTIMPL; }
+
+STDMETHODIMP CPinkCamStream::Get(REFGUID propSet, DWORD id, LPVOID, DWORD, LPVOID data, DWORD dataSize, DWORD* returned) {
+    if (propSet != AMPROPSETID_Pin) return E_PROP_SET_UNSUPPORTED;
+    if (id != AMPROPERTY_PIN_CATEGORY) return E_PROP_ID_UNSUPPORTED;
+    if (!data && !returned) return E_POINTER;
+    if (returned) *returned = sizeof(GUID);
+    if (!data) return S_OK; // спрашивают только размер
+    if (dataSize < sizeof(GUID)) return E_UNEXPECTED;
+    *static_cast<GUID*>(data) = PIN_CATEGORY_CAPTURE;
+    return S_OK;
+}
+
+STDMETHODIMP CPinkCamStream::QuerySupported(REFGUID propSet, DWORD id, DWORD* support) {
+    if (propSet != AMPROPSETID_Pin) return E_PROP_SET_UNSUPPORTED;
+    if (id != AMPROPERTY_PIN_CATEGORY) return E_PROP_ID_UNSUPPORTED;
+    if (support) *support = KSPROPERTY_SUPPORT_GET;
+    return S_OK;
+}
+
 HRESULT CPinkCamStream::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* pProps) {
     CheckPointer(pAlloc, E_POINTER);
     CheckPointer(pProps, E_POINTER);
 
-    VIDEOINFOHEADER* vih = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format());
     pProps->cBuffers = 2;
-    pProps->cbBuffer = vih->bmiHeader.biSizeImage;
+    pProps->cbBuffer = kOutputWidth * kOutputHeight * 3;
 
     ALLOCATOR_PROPERTIES actual;
     HRESULT hr = pAlloc->SetProperties(pProps, &actual);
@@ -69,10 +152,16 @@ HRESULT CPinkCamStream::FillBuffer(IMediaSample* pSample) {
     pSample->GetPointer(&dst);
     long size = pSample->GetSize();
 
+    // PinkCam.exe могли запустить уже после программы, открывшей камеру.
+    if (!shared_.Get() && GetTickCount() - lastOpenAttempt_ > 1000) {
+        lastOpenAttempt_ = GetTickCount();
+        shared_.Open(false);
+    }
     auto* s = shared_.Get();
     if (!s) {
         // Shared memory ещё недоступна — серая заглушка вместо мусора в буфере.
         memset(dst, 128, size);
+        Sleep(33);
     } else {
         // Ждём, пока появится новый кадр (frameCounter изменится), не чаще
         // кадровой частоты — компоситор на стороне exe сам решает, с какой
@@ -83,10 +172,8 @@ HRESULT CPinkCamStream::FillBuffer(IMediaSample* pSample) {
         }
         lastFrameCounter_ = s->frameCounter;
         uint32_t idx = s->readyIndex;
-        const auto& bmi = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format())->bmiHeader;
-        const size_t rowBytes = static_cast<size_t>(s->width) * 3;
-        if (s->width != static_cast<uint32_t>(bmi.biWidth) || s->height != static_cast<uint32_t>(bmi.biHeight) ||
-            rowBytes * s->height > static_cast<size_t>(size)) {
+        const size_t rowBytes = static_cast<size_t>(kOutputWidth) * 3;
+        if (s->width != kOutputWidth || s->height != kOutputHeight || rowBytes * kOutputHeight > static_cast<size_t>(size)) {
             memset(dst, 128, size); // размер кадра не совпал с согласованным форматом
         } else {
             // В SharedState порядок R,G,B и строки сверху вниз, а RGB24 в
@@ -159,13 +246,13 @@ STDAPI DllRegisterServer() {
             rf2.dwMerit = MERIT_DO_NOT_USE + 1;
             rf2.cPins = 0;
             rf2.rgPins = nullptr;
-            mapper->RegisterFilter(CLSID_PinkCamFilter, L"PinkCam", nullptr,
+            hr = mapper->RegisterFilter(CLSID_PinkCamFilter, L"PinkCam", nullptr,
                                     &CLSID_VideoInputDeviceCategory, nullptr, &rf2);
             mapper->Release();
         }
         devEnum->Release();
     }
-    return S_OK;
+    return hr; // иначе GUI сообщит об успехе, даже если камера не появилась
 }
 
 STDAPI DllUnregisterServer() {
