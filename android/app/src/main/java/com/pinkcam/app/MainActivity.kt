@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     startStreaming(host)
                                     state = state.copy(active = true)
+                                    network?.sendControl(state)
                                 }
                             }) { Text(if (state.active) "Остановить" else "Начать трансляцию") }
 

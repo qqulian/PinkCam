@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -20,6 +21,7 @@ struct PacketHeader {
     uint8_t keyframe;
 };
 #pragma pack(pop)
+static_assert(sizeof(PacketHeader) == 14, "PacketHeader должен совпадать с docs/PROTOCOL.md");
 
 using OnVideoFrame = std::function<void(const std::vector<uint8_t>& nalData, bool keyframe)>;
 using OnMaskFrame = std::function<void(const std::vector<uint8_t>& rleData)>;
@@ -41,17 +43,19 @@ public:
 
 private:
     void ControlLoop();
+    void ServeControlClient(SOCKET client);
     void VideoLoop();
     void MaskLoop();
     void ReassembleAndDispatch(SOCKET sock, bool isMask);
 
     uint16_t controlPort_, videoPort_, maskPort_;
     SOCKET controlListenSock_ = INVALID_SOCKET;
-    SOCKET controlClientSock_ = INVALID_SOCKET;
+    std::atomic<SOCKET> controlClientSock_ = INVALID_SOCKET;
     SOCKET videoSock_ = INVALID_SOCKET;
     SOCKET maskSock_ = INVALID_SOCKET;
     std::thread controlThread_, videoThread_, maskThread_;
-    volatile bool running_ = false;
+    std::atomic<bool> running_{false};
+    uint64_t lastSeq_ = 0; // последний применённый seq, только из controlThread_
 
     struct PendingFrame {
         std::vector<std::vector<uint8_t>> fragments;

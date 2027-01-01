@@ -1,74 +1,98 @@
 package com.pinkcam.app
 
 import kotlinx.coroutines.*
-import java.io.DataOutputStream
+import java.io.DataInputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executors
 
-private const val MAX_FRAGMENT_PAYLOAD = 1200
+private const val CONNECT_TIMEOUT_MS = 3000
 
+/**
+ * Управление и видео идут через отдельные однопоточные очереди: порядок
+ * отправки совпадает с порядком вызовов, и сеть не трогает главный поток.
+ */
 class NetworkClient(
     private val host: String,
     private val controlPort: Int = 5950,
     private val videoPort: Int = 5951,
     private val maskPort: Int = 5952,
 ) {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val controlQueue = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val mediaQueue = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob())
+
+    // Используются только из controlQueue
     private var controlSocket: Socket? = null
-    private var controlOut: DataOutputStream? = null
+    private var controlOut: OutputStream? = null
+    private var seq = 0L
+
+    // Используются только из mediaQueue
     private val videoSocket = DatagramSocket()
     private val maskSocket = DatagramSocket()
-    private val seqCounter = AtomicLong(0)
     private var frameIdCounter = 0u
-    private val address: InetAddress = InetAddress.getByName(host)
+    private val address: InetAddress by lazy { InetAddress.getByName(host) }
 
+    @Volatile
     var connected: Boolean = false
         private set
 
-    fun connect() = scope.launch {
+    fun connect() = scope.launch(controlQueue) {
+        val s = Socket()
         try {
-            val s = Socket(host, controlPort)
+            s.connect(InetSocketAddress(host, controlPort), CONNECT_TIMEOUT_MS)
             s.tcpNoDelay = true
+            s.soTimeout = CONNECT_TIMEOUT_MS
+            // Сервер первым присылает последний применённый seq — продолжаем с него.
+            seq = readSeqFrame(DataInputStream(s.getInputStream()))
             controlSocket = s
-            controlOut = DataOutputStream(s.getOutputStream())
+            controlOut = s.getOutputStream()
             connected = true
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            runCatching { s.close() }
             connected = false
         }
     }
 
+    /** Закрывает сокеты после отправки всего, что уже стоит в очередях. */
     fun disconnect() {
         connected = false
-        runCatching { controlSocket?.close() }
-        runCatching { videoSocket.close() }
-        runCatching { maskSocket.close() }
-        scope.cancel()
+        scope.launch(controlQueue) {
+            runCatching { controlSocket?.close() }
+            controlOut = null
+        }
+        scope.launch(mediaQueue) {
+            videoSocket.close()
+            maskSocket.close()
+        }
+        controlQueue.close()
+        mediaQueue.close()
     }
 
     /** Отправить обновление состояния управления (вызывается при любом изменении настроек UI) */
-    fun sendControl(state: ControlState) = scope.launch {
+    fun sendControl(state: ControlState) = scope.launch(controlQueue) {
         val out = controlOut ?: return@launch
-        val withSeq = state.copy(seq = seqCounter.incrementAndGet())
-        val body = withSeq.toJsonBytes()
         try {
-            synchronized(out) {
-                out.writeInt(body.size)
-                out.write(body)
-                out.flush()
-            }
+            out.write(encodeControlFrame(state.copy(seq = ++seq).toJsonBytes()))
+            out.flush()
         } catch (_: Exception) {
             connected = false
         }
     }
 
     /** Отправить один закодированный NAL-пакет видео, фрагментируя по MTU. codec=0 H264, keyframe=1/0 */
-    fun sendVideoNal(nal: ByteArray, keyframe: Boolean) = sendFragmented(videoSocket, videoPort, nal, codec = 0, keyframe)
+    fun sendVideoNal(nal: ByteArray, keyframe: Boolean) = scope.launch(mediaQueue) {
+        sendFragmented(videoSocket, videoPort, nal, CODEC_H264, keyframe, frameIdCounter++)
+    }
 
     /** Отправить RLE-сжатую alpha-маску для текущего кадра */
-    fun sendMask(rle: ByteArray, frameIdForMask: UInt) = sendFragmented(maskSocket, maskPort, rle, codec = 1, keyframe = true, explicitFrameId = frameIdForMask)
+    fun sendMask(rle: ByteArray, frameIdForMask: UInt) = scope.launch(mediaQueue) {
+        sendFragmented(maskSocket, maskPort, rle, CODEC_MASK_RLE, keyframe = true, frameIdForMask)
+    }
 
     private fun sendFragmented(
         socket: DatagramSocket,
@@ -76,32 +100,14 @@ class NetworkClient(
         payload: ByteArray,
         codec: Int,
         keyframe: Boolean,
-        explicitFrameId: UInt? = null,
+        frameId: UInt,
     ) {
-        val frameId = explicitFrameId ?: frameIdCounter++
-        val fragCount = ((payload.size + MAX_FRAGMENT_PAYLOAD - 1) / MAX_FRAGMENT_PAYLOAD).coerceAtLeast(1)
-        for (frag in 0 until fragCount) {
-            val start = frag * MAX_FRAGMENT_PAYLOAD
-            val end = minOf(start + MAX_FRAGMENT_PAYLOAD, payload.size)
-            val header = buildHeader(frameId, frag, fragCount, end - start, codec, keyframe)
-            val packetBytes = header + payload.copyOfRange(start, end)
+        for (packet in encodeMediaPackets(payload, codec, keyframe, frameId)) {
             try {
-                socket.send(DatagramPacket(packetBytes, packetBytes.size, address, port))
+                socket.send(DatagramPacket(packet, packet.size, address, port))
             } catch (_: Exception) {
                 // UDP: тихо теряем пакет, следующий keyframe восстановит картинку
             }
         }
-    }
-
-    /** uint32 frameId, uint16 fragIndex, uint16 fragCount, uint32 payloadLen, uint8 codec, uint8 keyframe */
-    private fun buildHeader(frameId: UInt, fragIndex: Int, fragCount: Int, payloadLen: Int, codec: Int, keyframe: Boolean): ByteArray {
-        val b = java.nio.ByteBuffer.allocate(16)
-        b.putInt(frameId.toInt())
-        b.putShort(fragIndex.toShort())
-        b.putShort(fragCount.toShort())
-        b.putInt(payloadLen)
-        b.put(codec.toByte())
-        b.put(if (keyframe) 1 else 0)
-        return b.array()
     }
 }

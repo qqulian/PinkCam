@@ -4,6 +4,8 @@
 
 namespace pinkcam {
 
+static constexpr uint32_t kMaxControlBody = 64 * 1024;
+
 NetworkReceiver::NetworkReceiver(uint16_t controlPort, uint16_t videoPort, uint16_t maskPort)
     : controlPort_(controlPort), videoPort_(videoPort), maskPort_(maskPort) {}
 
@@ -47,7 +49,8 @@ void NetworkReceiver::Start(OnVideoFrame onVideo, OnMaskFrame onMask, OnControl 
 void NetworkReceiver::Stop() {
     running_ = false;
     if (controlListenSock_ != INVALID_SOCKET) closesocket(controlListenSock_);
-    if (controlClientSock_ != INVALID_SOCKET) closesocket(controlClientSock_);
+    SOCKET client = controlClientSock_.exchange(INVALID_SOCKET);
+    if (client != INVALID_SOCKET) closesocket(client);
     if (videoSock_ != INVALID_SOCKET) closesocket(videoSock_);
     if (maskSock_ != INVALID_SOCKET) closesocket(maskSock_);
     if (controlThread_.joinable()) controlThread_.join();
@@ -56,20 +59,38 @@ void NetworkReceiver::Stop() {
     WSACleanup();
 }
 
+static bool RecvExact(SOCKET s, void* dst, int size) {
+    return recv(s, static_cast<char*>(dst), size, MSG_WAITALL) == size;
+}
+
 void NetworkReceiver::ControlLoop() {
-    sockaddr_in clientAddr{};
-    int len = sizeof(clientAddr);
-    controlClientSock_ = accept(controlListenSock_, reinterpret_cast<sockaddr*>(&clientAddr), &len);
-    if (controlClientSock_ == INVALID_SOCKET) return;
+    while (running_) {
+        SOCKET client = accept(controlListenSock_, nullptr, nullptr);
+        if (client == INVALID_SOCKET) return;
+        controlClientSock_ = client;
+        if (running_) ServeControlClient(client);
+        // Stop() мог уже забрать и закрыть сокет — закрываем только если он ещё наш.
+        if (controlClientSock_.exchange(INVALID_SOCKET) != INVALID_SOCKET) closesocket(client);
+    }
+}
+
+void NetworkReceiver::ServeControlClient(SOCKET client) {
+    // Приветствие: телефон продолжает нумерацию с последнего применённого seq.
+    const std::string hello = "{\"seq\":" + std::to_string(lastSeq_) + "}";
+    const uint32_t helloLen = static_cast<uint32_t>(hello.size());
+    std::string frame(reinterpret_cast<const char*>(&helloLen), sizeof(helloLen));
+    frame += hello;
+    if (send(client, frame.data(), static_cast<int>(frame.size()), 0) != static_cast<int>(frame.size())) return;
 
     while (running_) {
         uint32_t bodyLen = 0;
-        int n = recv(controlClientSock_, reinterpret_cast<char*>(&bodyLen), sizeof(bodyLen), MSG_WAITALL);
-        if (n <= 0) break;
-        std::vector<char> body(bodyLen);
-        n = recv(controlClientSock_, body.data(), static_cast<int>(bodyLen), MSG_WAITALL);
-        if (n <= 0) break;
-        auto state = ParseControlJson(std::string(body.begin(), body.end()));
+        if (!RecvExact(client, &bodyLen, sizeof(bodyLen))) return;
+        if (bodyLen == 0 || bodyLen > kMaxControlBody) return; // поток рассинхронизирован
+        std::string body(bodyLen, '\0');
+        if (!RecvExact(client, body.data(), static_cast<int>(bodyLen))) return;
+        auto state = ParseControlJson(body);
+        if (state.seq < lastSeq_) continue;
+        lastSeq_ = state.seq;
         if (onControl_) onControl_(state);
     }
 }
@@ -90,9 +111,17 @@ void NetworkReceiver::ReassembleAndDispatch(SOCKET sock, bool isMask) {
 
         PacketHeader hdr;
         memcpy(&hdr, buf.data(), sizeof(hdr));
+        if (hdr.payloadLen != static_cast<uint32_t>(n) - sizeof(hdr) || hdr.fragIndex >= hdr.fragCount ||
+            hdr.codec != (isMask ? 1 : 0)) continue;
+
         auto& frame = pending[hdr.frameId];
-        if (frame.fragments.empty()) frame.fragments.resize(hdr.fragCount);
-        frame.fragments[hdr.fragIndex].assign(buf.begin() + sizeof(hdr), buf.begin() + n);
+        if (frame.fragments.size() != hdr.fragCount) { // новый кадр либо остаток прошлой сессии с тем же id
+            frame = PendingFrame{};
+            frame.fragments.resize(hdr.fragCount);
+        }
+        auto& fragment = frame.fragments[hdr.fragIndex];
+        if (!fragment.empty()) continue; // дубликат UDP-пакета
+        fragment.assign(buf.begin() + sizeof(hdr), buf.begin() + n);
         frame.received++;
         frame.keyframe = hdr.keyframe != 0;
 
@@ -104,9 +133,11 @@ void NetworkReceiver::ReassembleAndDispatch(SOCKET sock, bool isMask) {
             pending.erase(hdr.frameId);
         }
 
-        // Чистим зависшие незавершённые кадры старше текущего — см. docs/PROTOCOL.md
+        // Чистим незавершённые кадры далеко от текущего: старые и оставшиеся от
+        // прошлой сессии (после переподключения frameId начинается с нуля).
         for (auto it = pending.begin(); it != pending.end();) {
-            if (it->first + 30 < hdr.frameId) it = pending.erase(it); else ++it;
+            int32_t age = static_cast<int32_t>(hdr.frameId - it->first);
+            if (age > 30 || age < -30) it = pending.erase(it); else ++it;
         }
     }
 }
