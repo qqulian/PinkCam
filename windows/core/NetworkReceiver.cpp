@@ -13,6 +13,9 @@ NetworkReceiver::~NetworkReceiver() { Stop(); }
 
 static SOCKET MakeUdpSocket(uint16_t port) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    // Keyframe приходит пачкой пакетов; стандартных 64 КБ на неё не хватает.
+    int receiveBuffer = 4 * 1024 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receiveBuffer), sizeof(receiveBuffer));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;

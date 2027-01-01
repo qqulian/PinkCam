@@ -41,7 +41,7 @@ add_library(pinkcam_core STATIC
     core/Compositor.cpp
 )
 target_include_directories(pinkcam_core PUBLIC core)
-target_link_libraries(pinkcam_core PUBLIC ws2_32 mfplat mf mfuuid)
+target_link_libraries(pinkcam_core PUBLIC ws2_32 mfplat mf mfuuid ole32)
 
 # Исходники в UTF-8 без BOM: без /utf-8 MSVC читает кириллицу в системной
 # кодировке. WIN32_LEAN_AND_MEAN не даёт windows.h подтянуть старый winsock.h,

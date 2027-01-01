@@ -1,7 +1,6 @@
 #include <streams.h>
 #include <initguid.h> // до PinkCamFilter.h: здесь определяется CLSID_PinkCamFilter
 #include "PinkCamFilter.h"
-#include <algorithm>
 
 // ------------------------------------------------------------------
 // CPinkCamStream
@@ -84,8 +83,24 @@ HRESULT CPinkCamStream::FillBuffer(IMediaSample* pSample) {
         }
         lastFrameCounter_ = s->frameCounter;
         uint32_t idx = s->readyIndex;
-        size_t frameBytes = static_cast<size_t>(s->width) * s->height * 3;
-        memcpy(dst, s->frameBuffer[idx], (std::min)(frameBytes, static_cast<size_t>(size)));
+        const auto& bmi = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format())->bmiHeader;
+        const size_t rowBytes = static_cast<size_t>(s->width) * 3;
+        if (s->width != static_cast<uint32_t>(bmi.biWidth) || s->height != static_cast<uint32_t>(bmi.biHeight) ||
+            rowBytes * s->height > static_cast<size_t>(size)) {
+            memset(dst, 128, size); // размер кадра не совпал с согласованным форматом
+        } else {
+            // В SharedState порядок R,G,B и строки сверху вниз, а RGB24 в
+            // DirectShow — это B,G,R и строки снизу вверх.
+            for (uint32_t y = 0; y < s->height; y++) {
+                const uint8_t* src = s->frameBuffer[idx] + rowBytes * (s->height - 1 - y);
+                BYTE* out = dst + rowBytes * y;
+                for (size_t i = 0; i < rowBytes; i += 3) {
+                    out[i] = src[i + 2];
+                    out[i + 1] = src[i + 1];
+                    out[i + 2] = src[i];
+                }
+            }
+        }
     }
 
     REFERENCE_TIME start = frameNumber_ * frameLength_;
