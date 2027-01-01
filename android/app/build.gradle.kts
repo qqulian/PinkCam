@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// Постоянный ключ подписи приходит из переменных окружения (см. README). Без
+// него APK подписывается отладочным ключом: установить можно, но ключ на каждой
+// машине свой, и обновить такую установку сборкой с другой машины не получится.
+val releaseKeystore: String? = System.getenv("PINKCAM_KEYSTORE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.pinkcam.app"
     compileSdk = 34
@@ -25,8 +30,20 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("PINKCAM_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PINKCAM_KEY_ALIAS")
+                keyPassword = System.getenv("PINKCAM_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

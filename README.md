@@ -52,6 +52,21 @@ cd android
 ```
 APK: `android/app/build/outputs/apk/release/app-release.apk`
 
+APK всегда подписан, и его можно установить на телефон. По умолчанию
+используется отладочный ключ; в GitHub Actions он новый при каждой сборке,
+поэтому перед установкой следующей версии старую придётся удалить. Чтобы версии
+обновлялись поверх друг друга, создайте постоянный ключ (команда спросит пароль):
+```
+keytool -genkeypair -keystore pinkcam.keystore -storetype PKCS12 -alias pinkcam -keyalg RSA -keysize 4096 -validity 10000
+```
+и добавьте в Settings → Secrets and variables → Actions:
+- `ANDROID_KEYSTORE_BASE64` — файл `pinkcam.keystore` в base64;
+- `ANDROID_KEYSTORE_PASSWORD` — пароль от него;
+- `ANDROID_KEY_ALIAS` — `pinkcam`.
+
+Файл ключа не коммитьте и сохраните копию: без него обновить уже установленное
+приложение нельзя.
+
 ### Windows (portable)
 ```
 cmake -S windows -B build -A x64
