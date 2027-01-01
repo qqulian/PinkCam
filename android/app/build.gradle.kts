@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -43,6 +44,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.3.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+    testImplementation("junit:junit:4.13.2")
     // Подключить для честной сегментации фона (см. docs/ARCHITECTURE.md):
     // implementation("com.google.mediapipe:tasks-vision:0.10.14")
 }

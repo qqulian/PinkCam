@@ -30,6 +30,7 @@ file(GLOB BASECLASSES_SOURCES "${BASECLASSES_DIR}/*.cpp")
 add_library(strmbase STATIC ${BASECLASSES_SOURCES})
 target_include_directories(strmbase PUBLIC "${BASECLASSES_DIR}")
 target_compile_definitions(strmbase PUBLIC UNICODE _UNICODE)
+target_link_libraries(strmbase PUBLIC winmm) # timeSetEvent/timeGetTime
 
 # --- Общее ядро (сеть / декодирование / композитинг), используется и exe,
 #     и dll (dll — только для чтения SharedState, без сетевого кода) -------
@@ -40,7 +41,13 @@ add_library(pinkcam_core STATIC
     core/Compositor.cpp
 )
 target_include_directories(pinkcam_core PUBLIC core)
-target_link_libraries(pinkcam_core PUBLIC ws2_32 mfplat mf mfuuid)
+target_link_libraries(pinkcam_core PUBLIC ws2_32 mfplat mf mfuuid ole32)
+
+# Исходники в UTF-8 без BOM: без /utf-8 MSVC читает кириллицу в системной
+# кодировке. WIN32_LEAN_AND_MEAN не даёт windows.h подтянуть старый winsock.h,
+# конфликтующий с winsock2.h; NOMINMAX убирает макросы min/max.
+target_compile_options(pinkcam_core PRIVATE /utf-8)
+target_compile_definitions(pinkcam_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 # --- PinkCamFilter.dll (DirectShow source filter) --------------------------
 add_library(PinkCamFilter SHARED
@@ -49,16 +56,19 @@ add_library(PinkCamFilter SHARED
     filter/PinkCamFilter.def
 )
 target_link_libraries(PinkCamFilter PRIVATE strmbase strmiids pinkcam_core)
+target_compile_options(PinkCamFilter PRIVATE /utf-8)
 set_target_properties(PinkCamFilter PROPERTIES PREFIX "")
 
 # --- PinkCam.exe (GUI + приём + композитинг) -------------------------------
 add_executable(PinkCam WIN32
     gui/App.cpp
+    gui/app.manifest
 )
 target_link_libraries(PinkCam PRIVATE pinkcam_core comctl32)
-if(MSVC)
-    target_link_options(PinkCam PRIVATE "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/gui/app.manifest")
-endif()
+target_compile_options(PinkCam PRIVATE /utf-8)
+target_compile_definitions(PinkCam PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+# Уровень прав задаёт gui/app.manifest, поэтому стандартный UAC-блок линкера отключён.
+target_link_options(PinkCam PRIVATE /MANIFESTUAC:NO)
 
 # --- Portable-установка: exe + dll рядом в одной папке, без инсталлятора ---
 install(TARGETS PinkCam PinkCamFilter RUNTIME DESTINATION PinkCam LIBRARY DESTINATION PinkCam)

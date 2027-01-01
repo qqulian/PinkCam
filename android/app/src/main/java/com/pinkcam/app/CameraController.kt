@@ -1,11 +1,16 @@
 package com.pinkcam.app
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.util.Log
+import android.util.Size
 import androidx.camera.core.*
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.lifecycle.LifecycleOwner
-import kotlin.math.max
-import kotlin.math.min
+import java.util.concurrent.Executors
 
 /** Точка расширения под реальную сегментацию фона — см. docs/ARCHITECTURE.md */
 interface SegmentationProvider {
@@ -28,6 +33,21 @@ class CameraController(
     private var camera: Camera? = null
     private var preview: Preview? = null
     private var analysis: ImageAnalysis? = null
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
+
+    // Activity не пересоздаётся при повороте (configChanges), а поворот на 180°
+    // не меняет конфигурацию вовсе — поэтому следим за самим дисплеем.
+    private val rotationListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            val rotation = displayManager.getDisplay(displayId)?.rotation ?: return
+            if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+            preview?.targetRotation = rotation
+            analysis?.targetRotation = rotation
+        }
+    }
 
     var zoom: Float = 1.0f
         private set
@@ -41,6 +61,7 @@ class CameraController(
     var isActive: Boolean = false
         private set
 
+    /** Кадр, переданный в onFrame, закрывается автоматически после возврата. */
     fun start(previewView: androidx.camera.view.PreviewView, onFrame: (ImageProxy) -> Unit) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -50,8 +71,26 @@ class CameraController(
             val newPreview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val newAnalysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(
+                            ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                        )
+                        .build()
+                )
                 .build()
-                .also { it.setAnalyzer(java.util.concurrent.Executors.newSingleThreadExecutor()) { img -> onFrame(img) } }
+                .also {
+                    it.setAnalyzer(analysisExecutor) { img ->
+                        img.use { frame ->
+                            try {
+                                onFrame(frame)
+                            } catch (e: Exception) {
+                                Log.e("PinkCam", "Кадр не обработан", e)
+                            }
+                        }
+                    }
+                }
 
             val selector = CameraSelector.DEFAULT_BACK_CAMERA
             provider.unbindAll()
@@ -59,6 +98,7 @@ class CameraController(
             preview = newPreview
             analysis = newAnalysis
             isActive = true
+            displayManager.registerDisplayListener(rotationListener, null)
             applyZoomPan()
         }, androidx.core.content.ContextCompat.getMainExecutor(context))
     }
@@ -68,6 +108,7 @@ class CameraController(
      * шторке Android гаснет, а не просто скрывается превью в UI.
      */
     fun release() {
+        displayManager.unregisterDisplayListener(rotationListener)
         cameraProvider?.unbindAll()
         camera = null
         preview = null

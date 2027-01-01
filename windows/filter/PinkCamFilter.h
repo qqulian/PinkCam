@@ -27,6 +27,7 @@ public:
 private:
     pinkcam::SharedStateHandle shared_;
     uint32_t lastFrameCounter_ = 0;
+    LONGLONG frameNumber_ = 0;
     REFERENCE_TIME frameLength_ = UNITS / 30; // 30 fps по умолчанию, см. SharedState.width/height
 };
 

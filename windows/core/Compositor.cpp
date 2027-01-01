@@ -1,6 +1,7 @@
 #include "Compositor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace pinkcam {
 

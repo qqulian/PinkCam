@@ -5,7 +5,10 @@
 #include <commctrl.h>
 #include <thread>
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 #include "../core/SharedState.h"
 #include "../core/NetworkReceiver.h"
 #include "../core/Decoder.h"
@@ -31,6 +34,7 @@ std::atomic<bool> g_running{true};
 std::unique_ptr<NetworkReceiver> g_receiver;
 std::unique_ptr<Decoder> g_decoder;
 std::unique_ptr<Compositor> g_compositor;
+std::mutex g_frameMutex; // g_lastControl, маска и запись в SharedState из трёх сетевых потоков
 ControlState g_lastControl;
 
 // Хоть один заметный элемент pink-анимации: плавное изменение цвета кнопки
@@ -79,19 +83,25 @@ void StreamingThreadMain() {
             }
             std::vector<uint8_t> rgb;
             if (g_decoder->DecodeNal(nal, keyframe, rgb)) {
+                std::lock_guard<std::mutex> lock(g_frameMutex);
+                if (!g_lastControl.active) return; // запоздавший кадр не должен затирать заглушку
                 g_compositor->Composite(rgb, lastMask, 1280, 720, g_lastControl);
             }
         },
         /*onMask=*/[&](const std::vector<uint8_t>& rle) {
             // RLE-распаковка маски перед следующим Composite(); формат см. docs/PROTOCOL.md
+            std::lock_guard<std::mutex> lock(g_frameMutex);
             lastMask.clear();
             for (size_t i = 0; i + 1 < rle.size(); i += 2) {
                 lastMask.insert(lastMask.end(), rle[i], rle[i + 1]);
             }
         },
         /*onControl=*/[&](const ControlState& state) {
-            g_lastControl = state;
-            if (!state.active) g_compositor->SetIdle();
+            {
+                std::lock_guard<std::mutex> lock(g_frameMutex);
+                g_lastControl = state;
+                if (!state.active) g_compositor->SetIdle();
+            }
             SetStatus(state.active ? L"Статус: трансляция идёт" : L"Статус: ожидание (idle)");
         });
 
