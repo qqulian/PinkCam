@@ -1,4 +1,5 @@
 #include "NetworkReceiver.h"
+#include <cstring>
 #pragma comment(lib, "ws2_32.lib")
 
 namespace pinkcam {

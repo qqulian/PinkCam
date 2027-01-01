@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -146,7 +147,3 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-@androidx.compose.runtime.Composable
-private fun Row(content: @androidx.compose.runtime.Composable () -> Unit) =
-    androidx.compose.foundation.layout.Row(content = content)

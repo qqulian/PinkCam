@@ -1,5 +1,7 @@
+#include <streams.h>
+#include <initguid.h> // до PinkCamFilter.h: здесь определяется CLSID_PinkCamFilter
 #include "PinkCamFilter.h"
-#include <initguid.h>
+#include <algorithm>
 
 // ------------------------------------------------------------------
 // CPinkCamStream
@@ -16,6 +18,7 @@ CPinkCamStream::CPinkCamStream(HRESULT* phr, CPinkCamFilter* pFilter)
 CPinkCamStream::~CPinkCamStream() {}
 
 HRESULT CPinkCamStream::OnThreadCreate() {
+    frameNumber_ = 0;
     if (!shared_.Get()) shared_.Open(false); // повторная попытка, если exe стартовал позже
     return S_OK;
 }
@@ -82,14 +85,14 @@ HRESULT CPinkCamStream::FillBuffer(IMediaSample* pSample) {
         lastFrameCounter_ = s->frameCounter;
         uint32_t idx = s->readyIndex;
         size_t frameBytes = static_cast<size_t>(s->width) * s->height * 3;
-        memcpy(dst, s->frameBuffer[idx], min<size_t>(frameBytes, size));
+        memcpy(dst, s->frameBuffer[idx], (std::min)(frameBytes, static_cast<size_t>(size)));
     }
 
-    REFERENCE_TIME start = m_iFrameNumber * frameLength_;
+    REFERENCE_TIME start = frameNumber_ * frameLength_;
     REFERENCE_TIME stop = start + frameLength_;
     pSample->SetTime(&start, &stop);
     pSample->SetSyncPoint(TRUE);
-    m_iFrameNumber++;
+    frameNumber_++;
     return S_OK;
 }
 

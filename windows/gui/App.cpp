@@ -5,7 +5,9 @@
 #include <commctrl.h>
 #include <thread>
 #include <atomic>
+#include <memory>
 #include <string>
+#include <vector>
 #include "../core/SharedState.h"
 #include "../core/NetworkReceiver.h"
 #include "../core/Decoder.h"
